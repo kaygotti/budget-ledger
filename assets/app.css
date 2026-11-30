@@ -247,7 +247,20 @@ a{color:inherit}
 .chart .hit[role=button]{cursor:pointer}
 .chart .hit:focus-visible{outline:3px solid var(--focus);outline-offset:-2px}
 .chart .col:hover .bar,.chart .col:focus-within .bar{opacity:.78}
-.cmp{display:grid;grid-template-columns:minmax(6rem,11rem) minmax(0,1fr) minmax(7.5rem,auto);gap:4px 16px;align-items:center;padding:10px 0;border-top:1px solid var(--rule)}
+.cmp{display:grid;grid-template-columns:minmax(6rem,11rem) minmax(0,1fr) minmax(7.5rem,auto);gap:4px 16px;align-items:center;padding:10px 8px;border-top:1px solid var(--rule)}
+button.cmp{width:calc(100% + 16px);margin:0 -8px;font:inherit;color:inherit;text-align:left;background:none;border:0;border-top:1px solid var(--rule);border-radius:0;cursor:pointer}
+button.cmp:hover{background:var(--band)}
+.cmp .nm,.cmp .num{display:block}
+.hint.toph{margin:0 0 8px}
+.enthead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.enthead h2{margin:0}
+.entdlg .sub{margin:6px 0 4px}
+.entgrp h3{display:flex;justify-content:space-between;gap:12px;font-family:var(--body);font-size:.9375rem;font-weight:700;margin:0;padding:16px 0 6px;border-bottom:1px solid var(--line)}
+.entgrp h3 span:last-child{font-variant-numeric:tabular-nums}
+.entrow{display:grid;grid-template-columns:3.6rem minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--rule)}
+.entrow .d{color:var(--muted);font-size:.875rem;white-space:nowrap}
+.entrow .n{overflow-wrap:anywhere}
+.entrow .a{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .cmp .nm{font-weight:600;overflow-wrap:anywhere}
 .cmp .bars{position:relative;display:grid;gap:2px;padding:4px 0}
 .cmp .bars i{display:block;height:9px;border-radius:0 4px 4px 0}
@@ -284,6 +297,7 @@ summary{cursor:pointer;font-weight:600;padding:10px 0;min-height:44px}
   .kpi{padding:12px}
   .kpi .val{font-size:1.45rem}
   .tbl{font-size:.8125rem}
+  .mini p{min-height:4.1em}
   .tbl th,.tbl td{padding:6px 5px}
   .cmp{grid-template-columns:minmax(0,1fr) auto}
   .cmp .bars{grid-column:1 / -1;grid-row:2}

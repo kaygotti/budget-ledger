@@ -48,10 +48,17 @@ function parse(rows){
       p.cats = cats(b.categories);
     } else if (/^m-\d{4}-\d{2}$/.test(r.key)){
       p.months[r.key.slice(2)] = (Array.isArray(b.items) ? b.items : []).filter(i => i && isFinite(+i.amount)).map(i => ({
-        amount:Math.round(+i.amount * 100), kind:i.kind === 'income' ? 'income' : 'expense', cat:String(i.categoryId || '')}));
+        amount:Math.round(+i.amount * 100), kind:i.kind === 'income' ? 'income' : 'expense', cat:String(i.categoryId || ''),
+        date:typeof i.date === 'string' ? i.date : '', note:i.note ? String(i.note) : ''}));
     }
   });
   return p;
+}
+// Which category line an entry belongs to; entries whose category no longer exists count as Uncategorized.
+function keyOf(p, i){
+  if (!p.valid) p.valid = new Set(p.cats.map(c => c.kind + '|' + c.id));
+  const k = i.kind + '|' + i.cat;
+  return p.valid.has(k) ? k : i.kind + '|';
 }
 function stats(p, ym){
   const out = {inc:0, exp:0, by:{}}, valid = {};
@@ -74,7 +81,8 @@ function model(p){
   const budget = ex.reduce((a, c) => a + c.budget, 0);
   const budgeted = m => ex.reduce((a, c) => a + (c.budget ? (st[m].by['expense|' + c.id] || 0) : 0), 0);
   const any = ms.concat(prev).some(m => st[m].inc || st[m].exp);
-  return {ms:ms, prev:prev, st:st, rows:rows, budget:budget, budgeted:budgeted, any:any};
+  const logged = ms.filter(m => (p.months[m] || []).length > 0);   // months with at least one entry of any kind
+  return {ms:ms, prev:prev, st:st, rows:rows, budget:budget, budgeted:budgeted, any:any, logged:logged};
 }
 async function fetchPerson(id){
   const forMe = me;
@@ -328,24 +336,25 @@ function paint(){
   }
 
   /* this month against last month, category by category */
-  const rows = M.rows.map(r => ({name:r.name, budget:r.budget, now:cur.by[r.key] || 0, was:was.by[r.key] || 0}))
+  const rows = M.rows.map(r => ({key:r.key, name:r.name, budget:r.budget, now:cur.by[r.key] || 0, was:was.by[r.key] || 0}))
     .filter(r => r.now || r.was || r.budget).sort((a, b) => b.now - a.now || b.was - a.was);
   const cmp = sheet(focName + ' compared with ' + prevName + ', by category');
   if (!rows.length) cmp.append(h('p', {class:'empty'}, 'No spending in either month.'));
   else {
     const scale = Math.max.apply(null, rows.map(r => Math.max(r.now, r.was, r.budget))) || 1;
-    cmp.append(legend([cOut, focName], [cSoft, prevName], rows.some(r => r.budget) ? [cRef, 'Budget', true] : null));
+    cmp.append(legend([cOut, focName], [cSoft, prevName], rows.some(r => r.budget) ? [cRef, 'Budget', true] : null),
+      h('p', {class:'hint toph'}, 'Select a category to see its entries.'));
     rows.forEach(function(r){
-      const bars = h('div', {class:'bars'});
+      const bars = h('span', {class:'bars'});
       const a = h('i', {class:'now'}); a.style.width = (r.now / scale * 100) + '%';
       const b = h('i', {class:'was'}); b.style.width = (r.was / scale * 100) + '%';
       bars.append(a, b);
       if (r.budget){ const t = h('b', {title:'Budget ' + money(r.budget)}); t.style.left = 'calc(' + (r.budget / scale * 100) + '% - 1px)'; bars.append(t); }
       const d = r.now - r.was;
-      cmp.append(h('div', {class:'cmp'},
-        h('div', {class:'nm'}, r.name),
+      cmp.append(h('button', {class:'cmp', type:'button', 'aria-haspopup':'dialog', onclick:function(){ showEntries(p, M, r, mine, name); }},
+        h('span', {class:'nm'}, r.name),
         bars,
-        h('div', {class:'num'}, h('strong', null, money(r.now)),
+        h('span', {class:'num'}, h('strong', null, money(r.now)),
           h('small', null, d === 0 ? 'Same as ' + prevName : money(Math.abs(d)) + (d > 0 ? ' more' : ' less')),
           r.budget && r.now > r.budget ? h('small', {class:'overtxt'}, 'Over budget by ' + money(r.now - r.budget)) : null)));
     });
@@ -355,12 +364,12 @@ function paint(){
   /* each category over time */
   const minis = h('div', {class:'minis'}), mrows = M.rows.filter(r => r.budget || M.ms.some(m => M.st[m].by[r.key]));
   box.append(sheet('Each category over the last ' + range + ' months', mrows.some(r => r.budget) ? legend([cOut, 'Spent'], [cOver, 'Over budget'], [cRef, 'Budget', true]) : null,
-    minis, h('p', {class:'hint'}, 'Each chart has its own scale. The tallest month is labelled.')));
+    minis, h('p', {class:'hint'}, 'Each chart has its own scale. The tallest month is labelled. Averages count only months with at least one entry in any category.')));
   mrows.forEach(function(r){
     const vals = M.ms.map(m => M.st[m].by[r.key] || 0), total = vals.reduce((a, c) => a + c, 0);
     const c = h('div', {class:'chart'});
     minis.append(h('div', {class:'mini'}, h('h3', null, r.name),
-      h('p', null, 'Averages ' + compactMoney(total / M.ms.length) + ' a month' + (r.budget ? ', budget ' + compactMoney(r.budget) : '')), c));
+      h('p', null, (M.logged.length ? 'Averages ' + compactMoney(total / M.logged.length) + ' a month over ' + M.logged.length + (M.logged.length === 1 ? ' logged month' : ' logged months') : 'No months logged yet') + (r.budget ? ', budget ' + compactMoney(r.budget) : '')), c));
     columns(c, {label:r.name + ', spending by month', months:M.ms, height:112, mini:true, values:[vals], colors:[cOut], split:r.budget || 0, line:r.budget || 0,
       tip:i => { const out = [{color:r.budget && vals[i] > r.budget ? cOver : cOut, value:money(vals[i]), label:r.name}]; if (r.budget) out.push({color:cRef, value:money(r.budget), label:'budget'}); return out; }});
   });
@@ -373,6 +382,37 @@ function paint(){
   box.append(h('section', {class:'sheet'}, h('h2', null, 'The numbers behind the charts'),
     h('details', null, h('summary', null, 'Month by month'), t1),
     h('details', null, h('summary', null, 'Categories by month'), t2)));
+}
+
+/* ---------- entries for one category ---------- */
+const entDlg = h('dialog', {id:'entDlg', class:'entdlg', 'aria-labelledby':'entTitle'});
+document.body.append(entDlg);
+entDlg.addEventListener('click', function(e){ if (e.target === entDlg) entDlg.close(); });
+function showEntries(p, M, r, mine, name){
+  hideTip();
+  const months = M.ms.concat(M.ms.indexOf(M.prev) < 0 ? [M.prev] : []).sort().reverse();
+  const groups = months.map(m => ({m:m, items:(p.months[m] || []).filter(i => i.kind === 'expense' && keyOf(p, i) === r.key)
+    .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)})).filter(g => g.items.length);
+  const total = groups.reduce((a, g) => a + g.items.reduce((x, i) => x + i.amount, 0), 0);
+  const count = groups.reduce((a, g) => a + g.items.length, 0);
+  const span = 'the last ' + range + ' months';
+  const who = mine ? 'Your' : (name ? name + '\u2019s' : 'All');
+  entDlg.textContent = '';
+  entDlg.append(
+    h('div', {class:'enthead'}, h('h2', {id:'entTitle'}, r.name),
+      h('button', {class:'iconbtn', type:'button', 'aria-label':'Close', onclick:function(){ entDlg.close(); }}, '\u00D7')),
+    h('p', {class:'sub'}, count ? who + ' entries in ' + span + ': ' + money(total) + ' across ' + count + (count === 1 ? ' entry.' : ' entries.') : 'No entries in this category in ' + span + '.',
+      r.budget ? ' Budget ' + money(r.budget) + ' a month.' : ''));
+  groups.forEach(function(g){
+    const sub = g.items.reduce((a, i) => a + i.amount, 0);
+    const sec = h('section', {class:'entgrp'}, h('h3', null, h('span', null, longMonth(g.m)), h('span', null, money(sub))));
+    g.items.forEach(function(i){
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? new Date(i.date + 'T00:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}) : '';
+      sec.append(h('div', {class:'entrow'}, h('span', {class:'d'}, d), h('span', {class:'n'}, i.note || 'No description'), h('span', {class:'a'}, money(i.amount))));
+    });
+    entDlg.append(sec);
+  });
+  entDlg.showModal();
 }
 
 /* ---------- controls ---------- */
