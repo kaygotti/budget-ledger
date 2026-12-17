@@ -76,7 +76,7 @@ const setRadio = (name, v) => { const r = document.querySelector('input[name="' 
 // One budget per signed-in account.
 let displayName = '', accountEmail = '';
 const books = {me:{settings:null, months:{}}};
-let settings = null;            // {categories:[{id,name,kind,budget}], recurring:[{id,name,amount,kind,categoryId,day,since}]}
+let settings = null;            // {categories:[{id,name,kind,budget,role,priority}], recurring:[{id,name,amount,kind,categoryId,day,since}]}
 let months = books.me.months;   // 'YYYY-MM' -> {items:[{id,date,amount,kind,categoryId,note,recurringId?}], skipped:[recurringId]}
 function alias(){ settings = books.me.settings; months = books.me.months; }
 function bind(){ if (!books.me.settings) books.me.settings = defaultSettings(); alias(); }
@@ -87,11 +87,17 @@ let mode = 'loading';           // loading | cloud | local | loadfail
 let ready = false;
 let flashId = null, catTouched = false, erasing = false;
 
-function defaultSettings(){ return Shell.starterSettings(); }
+function defaultSettings(){ return normSettings(Shell.starterSettings()); }
 function normSettings(d){
   d = d || {};
   const cats = Array.isArray(d.categories) ? d.categories.filter(c => c && c.id && c.name) : [];
-  cats.forEach(c => { c.kind = c.kind === 'income' ? 'income' : 'expense'; c.budget = +c.budget > 0 ? +c.budget : 0; c.name = String(c.name); });
+  cats.forEach(c => {
+    c.kind = c.kind === 'income' ? 'income' : 'expense';
+    c.budget = +c.budget > 0 ? +c.budget : 0;
+    c.name = String(c.name);
+    c.role = c.kind === 'expense' ? Shell.normRole(c.role) : 'spend';
+    c.priority = Boolean(c.priority);
+  });
   const rec = Array.isArray(d.recurring) ? d.recurring.filter(r => r && r.id) : [];
   return {categories:cats, recurring:rec};
 }
@@ -108,13 +114,21 @@ const catsOf = kind => settings.categories.filter(c => c.kind === kind);
 function catKey(it){ const c = catById(it.categoryId); return it.kind + '|' + (c && c.kind === it.kind ? c.id : ''); }
 function catLabel(it){ const c = catById(it.categoryId); return c && c.kind === it.kind ? c.name : 'Uncategorized'; }
 function totals(ym){
-  let inc = 0, exp = 0; const by = {};
+  let inc = 0, exp = 0, spent = 0, saved = 0, debtPaid = 0; const by = {};
   for (const it of monthData(ym).items){
     const c = cents(it.amount);
-    if (it.kind === 'income') inc += c; else exp += c;
+    if (it.kind === 'income') inc += c;
+    else {
+      exp += c;
+      const cat = catById(it.categoryId);
+      const r = cat && cat.kind === 'expense' ? Shell.normRole(cat.role) : 'spend';
+      if (r === 'save') saved += c;
+      else if (r === 'debt') debtPaid += c;
+      else spent += c;
+    }
     const k = catKey(it); by[k] = (by[k] || 0) + c;
   }
-  return {inc:inc, exp:exp, by:by};
+  return {inc:inc, exp:exp, spent:spent, saved:saved, debtPaid:debtPaid, by:by};
 }
 
 /* ---------- saving ---------- */
@@ -312,13 +326,40 @@ function renderHero(){
   box.append(h('h1', {class:'say'}, (displayName ? displayName + '\u2019s ' + name + ': ' : 'In ' + name + ', ') + money(t.inc / 100) + ' came in and ' + money(t.exp / 100) + ' went out.'));
   const left = t.inc - t.exp;
   box.append(h('p', {class:'result' + (left < 0 ? ' short' : '')}, h('span', null, money(Math.abs(left) / 100)), left < 0 ? ' short' : ' left'));
-  let plan = 0, used = 0;
-  catsOf('expense').forEach(c => { if (c.budget > 0){ plan += cents(c.budget); used += t.by['expense|' + c.id] || 0; } });
-  if (plan > 0){
-    const room = plan - used, rest = t.exp - used;
-    box.append(h('p', {class:'plan'}, 'Your budgets add up to ' + money(plan / 100) + ', and ' +
+  const expCats = catsOf('expense');
+  const hasSaveCat = expCats.some(c => Shell.normRole(c.role) === 'save');
+  const hasDebtCat = expCats.some(c => Shell.normRole(c.role) === 'debt');
+  if (t.saved > 0 || t.debtPaid > 0){
+    const chips = h('div', {class:'cf-chips', 'aria-label':'True cash-flow breakdown'});
+    chips.append(h('span', {class:'cf-chip'}, 'Spent', h('strong', null, money(t.spent / 100))));
+    if (t.saved > 0 || hasSaveCat) chips.append(h('span', {class:'cf-chip save'}, 'Saved / invested', h('strong', null, money(t.saved / 100))));
+    if (t.debtPaid > 0 || hasDebtCat) chips.append(h('span', {class:'cf-chip debt'}, 'Debt paid', h('strong', null, money(t.debtPaid / 100))));
+    box.append(chips);
+  }
+  let spendPlan = 0, spendUsed = 0, goalPlan = 0, goalDone = 0;
+  expCats.forEach(c => {
+    const r = Shell.normRole(c.role);
+    const amt = t.by['expense|' + c.id] || 0;
+    if (c.budget > 0){
+      if (r === 'spend'){ spendPlan += cents(c.budget); spendUsed += amt; }
+      else { goalPlan += cents(c.budget); goalDone += amt; }
+    }
+  });
+  if (spendPlan > 0){
+    const room = spendPlan - spendUsed, rest = t.spent - spendUsed;
+    box.append(h('p', {class:'plan'}, 'Your spending budgets add up to ' + money(spendPlan / 100) + ', and ' +
       (room >= 0 ? money(room / 100) + ' of that is unspent.' : 'spending in those categories is ' + money(-room / 100) + ' past it.') +
-      (rest > 0 ? ' Another ' + money(rest / 100) + ' went to categories without a budget.' : '')));
+      (rest > 0 ? ' Another ' + money(rest / 100) + ' went to spending categories without a budget.' : '')));
+  }
+  const wealthTotal = t.saved + t.debtPaid;
+  const rateNote = t.inc > 0 && wealthTotal > 0 ? ' (' + (Math.round((wealthTotal / t.inc) * 1000) / 10) + '% of income toward savings and debt).' : '.';
+  if (goalPlan > 0){
+    const goalText = goalDone >= goalPlan
+      ? 'Your monthly savings and debt goals add up to ' + money(goalPlan / 100) + ', and you\u2019ve reached them' + (goalDone > goalPlan ? ' with ' + money((goalDone - goalPlan) / 100) + ' extra' : '') + rateNote
+      : 'Your monthly savings and debt goals add up to ' + money(goalPlan / 100) + ', with ' + money(goalDone / 100) + ' put toward them so far and ' + money((goalPlan - goalDone) / 100) + ' to go' + rateNote;
+    box.append(h('p', {class:'plan' + (spendPlan > 0 ? ' dueplan' : '')}, goalText));
+  } else if (wealthTotal > 0 && t.inc > 0){
+    box.append(h('p', {class:'plan' + (spendPlan > 0 ? ' dueplan' : '')}, 'True cash flow: ' + money(wealthTotal / 100) + ' (' + (Math.round((wealthTotal / t.inc) * 1000) / 10) + '% of income) went toward savings and debt payoff.'));
   }
   if (due.exp > 0 || due.inc > 0){
     const parts = [];
@@ -453,59 +494,87 @@ function renderBudget(){
   const t = totals(view), due = dueTotals(), today = todayStr(), isCur = view === monthOf(today);
   const pace = isCur ? (+today.slice(8)) / daysIn(view) : null;
   let anyPendingBar = false;
-  function row(kind, id, name, budget){
+  function row(kind, id, name, budget, role, priority){
     const key = kind + '|' + id, spent = t.by[key] || 0, pending = due.by[key] || 0, b = cents(budget || 0);
+    const r = kind === 'expense' ? Shell.normRole(role) : 'spend';
+    const isGoal = kind === 'expense' && (r === 'save' || r === 'debt');
     const btn = h('button', {class:'cat', type:'button', 'aria-pressed': filterCat === key ? 'true' : 'false', title:'Show only these entries',
       onclick:function(){ filterCat = filterCat === key ? null : key; renderAll(); }});
-    btn.append(h('span', {class:'cattop'}, h('span', {class:'catname'}, name),
+    const nameEl = h('span', {class:'catname'},
+      kind === 'expense' && priority ? h('span', {class:'pri-star', title:'Pinned priority', 'aria-hidden':'true'}, '\u2605') : null,
+      name,
+      kind === 'expense' && r === 'save' ? h('span', {class:'role-pill role-save'}, 'Savings') : null,
+      kind === 'expense' && r === 'debt' ? h('span', {class:'role-pill role-debt'}, 'Debt') : null);
+    btn.append(h('span', {class:'cattop'}, nameEl,
       h('span', {class:'catnum'}, b ? money(spent / 100) + ' of ' + money(b / 100) : money(spent / 100)),
       h('span', {class:'chev', 'aria-hidden':'true'}, '\u203A')));
     if (b){
-      const over = spent > b, projectedOver = spent + pending > b;
-      const bar = h('span', {class:'bar' + (kind === 'income' ? ' in' : over ? ' over' : '')});
+      const reached = spent >= b;
+      const over = kind === 'expense' && r === 'spend' && spent > b;
+      const projectedOver = kind === 'expense' && r === 'spend' && (spent + pending > b);
+      const barCls = kind === 'income' ? 'bar in'
+        : isGoal ? 'bar ' + r + (reached ? ' good reached' : '')
+        : 'bar' + (over ? ' over' : '');
+      const bar = h('span', {class:barCls});
       const spentPct = Math.min(100, spent / b * 100);
       const fill = h('i'); fill.style.width = spentPct + '%'; bar.append(fill);
       if (pending > 0 && spentPct < 100){
         anyPendingBar = true;
         const pendPct = Math.min(100 - spentPct, pending / b * 100);
-        const pfill = h('i', {class:'pending' + (kind === 'expense' && projectedOver ? ' over' : '')});
+        const pfill = h('i', {class:'pending' + (projectedOver ? ' over' : '')});
         pfill.style.width = pendPct + '%';
         bar.append(pfill);
       }
-      if (pace !== null && kind === 'expense'){ const tick = h('b'); tick.style.left = 'calc(' + (pace * 100) + '% - 1px)'; bar.append(tick); }
+      if (pace !== null && kind === 'expense' && r === 'spend'){ const tick = h('b'); tick.style.left = 'calc(' + (pace * 100) + '% - 1px)'; bar.append(tick); }
       btn.append(bar);
-      let txt;
+      let txt, subCls = 'catsub';
       if (kind === 'income'){
-        txt = spent >= b ? 'Expected amount reached' : money((b - spent) / 100) + ' still expected';
-        if (pending > 0 && spent < b) txt += ' \u00B7 ' + money(pending / 100) + ' repeating due';
+        txt = reached ? 'Expected amount reached' : money((b - spent) / 100) + ' still expected';
+        if (pending > 0 && !reached) txt += ' \u00B7 ' + money(pending / 100) + ' repeating due';
+      } else if (r === 'save'){
+        if (reached){
+          txt = 'Goal reached' + (spent > b ? ' \u00B7 ' + money((spent - b) / 100) + ' extra saved' : '');
+          subCls = 'catsub good';
+        } else {
+          txt = money((b - spent) / 100) + ' to reach goal' + (pending > 0 ? ' \u00B7 ' + money(pending / 100) + ' repeating due' : '');
+        }
+      } else if (r === 'debt'){
+        if (reached){
+          txt = 'Target reached' + (spent > b ? ' \u00B7 ' + money((spent - b) / 100) + ' extra toward debt' : '');
+          subCls = 'catsub good';
+        } else {
+          txt = money((b - spent) / 100) + ' left to pay' + (pending > 0 ? ' \u00B7 ' + money(pending / 100) + ' repeating due' : '');
+        }
       } else if (over){
         txt = money((spent - b) / 100) + ' over budget' + (pending > 0 ? ' \u00B7 ' + money(pending / 100) + ' more due' : '');
+        subCls = 'catsub over';
       } else if (pending > 0 && projectedOver){
         txt = money((b - spent) / 100) + ' left \u00B7 ' + money(pending / 100) + ' due (' + money((spent + pending - b) / 100) + ' over)';
+        subCls = 'catsub over';
       } else if (pending > 0){
         txt = money((b - spent) / 100) + ' left \u00B7 ' + money(pending / 100) + ' repeating due';
       } else {
         txt = money((b - spent) / 100) + ' left';
       }
-      const warn = kind === 'expense' && (over || (pending > 0 && projectedOver));
-      btn.append(h('span', {class:'catsub' + (warn ? ' over' : ''), style:'display:block'}, txt));
+      btn.append(h('span', {class:subCls, style:'display:block'}, txt));
     } else if (pending > 0){
       btn.append(h('span', {class:'catsub', style:'display:block'}, money(pending / 100) + ' repeating due'));
     }
     return btn;
   }
-  const exp = catsOf('expense');
-  exp.forEach(c => box.append(row('expense', c.id, c.name, c.budget)));
-  if (t.by['expense|'] || due.by['expense|']) box.append(row('expense', '', 'Uncategorized', 0));
+  const expRaw = catsOf('expense');
+  const exp = expRaw.filter(c => c.priority).concat(expRaw.filter(c => !c.priority));
+  exp.forEach(c => box.append(row('expense', c.id, c.name, c.budget, c.role, c.priority)));
+  if (t.by['expense|'] || due.by['expense|']) box.append(row('expense', '', 'Uncategorized', 0, 'spend', false));
   if (!exp.length) box.append(h('p', {class:'empty'}, 'No money out categories yet.'));
   if (anyPendingBar){
     box.append(h('div', {class:'legend'}, h('span', null, h('i', {class:'pending-sw'}), 'Repeating due this month')));
   }
-  if (!exp.some(c => c.budget > 0)) box.append(h('p', {class:'hint'}, 'No budgets set yet. Give each category a monthly amount to see how much room is left.'));
-  else if (pace !== null) box.append(h('p', {class:'hint'}, 'The small tick on each bar marks today. A bar past the tick is spending faster than the month is passing.'));
+  if (!exp.some(c => c.budget > 0)) box.append(h('p', {class:'hint'}, 'No budgets or goals set yet. Give each category a monthly amount to track progress.'));
+  else if (pace !== null && exp.some(c => c.budget > 0 && Shell.normRole(c.role) === 'spend')) box.append(h('p', {class:'hint'}, 'The small tick on each spending bar marks today. A bar past the tick is spending faster than the month is passing.'));
   box.append(h('h3', {class:'subhead'}, 'Money in'));
-  catsOf('income').forEach(c => box.append(row('income', c.id, c.name, c.budget)));
-  if (t.by['income|'] || due.by['income|']) box.append(row('income', '', 'Uncategorized', 0));
+  catsOf('income').forEach(c => box.append(row('income', c.id, c.name, c.budget, 'spend', false)));
+  if (t.by['income|'] || due.by['income|']) box.append(row('income', '', 'Uncategorized', 0, 'spend', false));
   box.append(h('button', {class:'btn small panelbtn', type:'button', onclick:openCats}, exp.some(c => c.budget > 0) ? 'Edit categories and budgets' : 'Set budgets'));
 }
 function renderTrend(){
@@ -696,31 +765,78 @@ function openCats(){ if (!ready) return; catNote(''); renderCats(); $('#catDlg')
 function renderCats(){
   const box = $('#catBody'); box.textContent = '';
   ['expense', 'income'].forEach(kind => {
-    const amtLabel = kind === 'expense' ? 'Monthly budget' : 'Expected per month';
-    box.append(h('h3', null, kind === 'expense' ? 'Money out' : 'Money in'));
-    box.append(h('div', {class:'cathead', 'aria-hidden':'true'}, h('span', null, 'Category'), h('span', null, amtLabel), h('span')));
+    const isExp = kind === 'expense';
+    const amtLabel = isExp ? 'Budget / goal' : 'Expected per month';
+    box.append(h('h3', null, isExp ? 'Money out' : 'Money in'));
+    if (isExp){
+      box.append(h('div', {class:'cathead-ext', 'aria-hidden':'true'},
+        h('span', null, 'Category'), h('span', null, 'Role'), h('span', null, 'Pin'), h('span', null, amtLabel), h('span')));
+    } else {
+      box.append(h('div', {class:'cathead', 'aria-hidden':'true'}, h('span', null, 'Category'), h('span', null, amtLabel), h('span')));
+    }
     catsOf(kind).forEach(c => {
       const id = c.id;
+      const curRole = isExp ? Shell.normRole(c.role) : 'spend';
+      const amtAria = (isExp ? (curRole === 'spend' ? 'Monthly budget' : 'Monthly goal') : amtLabel) + ' for ' + c.name;
       const name = h('input', {type:'text', maxlength:40, 'aria-label':'Category name'}); name.value = c.name;
+      const amt = h('input', {type:'text', class:'num', inputmode:'decimal', placeholder:'0.00', 'aria-label':amtAria}); amt.value = c.budget ? c.budget.toFixed(2) : '';
+      const rem = h('button', {class:'btn small', type:'button', 'aria-label':'Remove ' + c.name, onclick:function(){ removeCat(id); }}, 'Remove');
+      let roleSel = null, star = null;
+      if (isExp){
+        roleSel = h('select', {'aria-label':'Role for ' + c.name},
+          h('option', {value:'spend'}, 'Spending'),
+          h('option', {value:'save'}, 'Savings / Investing'),
+          h('option', {value:'debt'}, 'Debt payoff'));
+        roleSel.value = curRole;
+        roleSel.addEventListener('change', function(){
+          const cur = catById(id); if (!cur) return;
+          cur.role = Shell.normRole(roleSel.value);
+          amt.setAttribute('aria-label', (cur.role === 'spend' ? 'Monthly budget' : 'Monthly goal') + ' for ' + cur.name);
+          save('settings'); renderAll();
+        });
+        const isPri = Boolean(c.priority);
+        star = h('button', {
+          class:'star-btn' + (isPri ? ' on' : ''),
+          type:'button',
+          'aria-pressed': isPri ? 'true' : 'false',
+          'aria-label': (isPri ? 'Unpin ' : 'Pin ') + c.name + ' to top of budget',
+          title: isPri ? 'Pinned to top of Budget' : 'Pin to top of Budget'
+        }, isPri ? '\u2605' : '\u2606');
+        star.addEventListener('click', function(){
+          const cur = catById(id); if (!cur) return;
+          cur.priority = !cur.priority;
+          star.classList.toggle('on', cur.priority);
+          star.setAttribute('aria-pressed', cur.priority ? 'true' : 'false');
+          star.setAttribute('aria-label', (cur.priority ? 'Unpin ' : 'Pin ') + cur.name + ' to top of budget');
+          star.title = cur.priority ? 'Pinned to top of Budget' : 'Pin to top of Budget';
+          star.textContent = cur.priority ? '\u2605' : '\u2606';
+          save('settings'); renderAll();
+        });
+      }
       name.addEventListener('change', function(){
         const cur = catById(id), v = name.value.trim(); if (!cur) return;
         if (!v){ name.value = cur.name; return; }
-        cur.name = v; save('settings'); renderAll();
+        cur.name = v;
+        amt.setAttribute('aria-label', (isExp ? (Shell.normRole(cur.role) === 'spend' ? 'Monthly budget' : 'Monthly goal') : amtLabel) + ' for ' + cur.name);
+        rem.setAttribute('aria-label', 'Remove ' + cur.name);
+        if (roleSel) roleSel.setAttribute('aria-label', 'Role for ' + cur.name);
+        if (star) star.setAttribute('aria-label', (cur.priority ? 'Unpin ' : 'Pin ') + cur.name + ' to top of budget');
+        save('settings'); renderAll();
       });
-      const amt = h('input', {type:'text', class:'num', inputmode:'decimal', placeholder:'0.00', 'aria-label':amtLabel + ' for ' + c.name}); amt.value = c.budget ? c.budget.toFixed(2) : '';
       amt.addEventListener('change', function(){
         const cur = catById(id); if (!cur) return;
         const raw = amt.value.trim(), v = raw === '' ? 0 : parseAmount(raw);
         if (!(v >= 0)){ amt.value = cur.budget ? cur.budget.toFixed(2) : ''; catNote('That amount was not a number, so it was left as it was. Use digits, like 400.'); return; }
         cur.budget = v; amt.value = v ? v.toFixed(2) : ''; catNote(''); save('settings'); renderAll();
       });
-      box.append(h('div', {class:'catrow'}, name, amt, h('button', {class:'btn small', type:'button', 'aria-label':'Remove ' + c.name, onclick:function(){ removeCat(id); }}, 'Remove')));
+      if (isExp) box.append(h('div', {class:'catrow-ext'}, name, roleSel, star, amt, rem));
+      else box.append(h('div', {class:'catrow'}, name, amt, rem));
     });
-    const nn = h('input', {type:'text', maxlength:40, placeholder:'New category name', 'aria-label':'New ' + (kind === 'expense' ? 'money out' : 'money in') + ' category name'});
+    const nn = h('input', {type:'text', maxlength:40, placeholder:'New category name', 'aria-label':'New ' + (isExp ? 'money out' : 'money in') + ' category name'});
     const add = function(){
       const v = nn.value.trim(); if (!v){ nn.focus(); return; }
       if (catsOf(kind).some(c => c.name.toLowerCase() === v.toLowerCase())){ catNote('There is already a category called ' + v + '.'); return; }
-      settings.categories.push({id:'c-' + newId(), name:v, kind:kind, budget:0});
+      settings.categories.push({id:'c-' + newId(), name:v, kind:kind, budget:0, role:'spend', priority:false});
       catNote(''); save('settings'); renderCats(); renderAll();
     };
     nn.addEventListener('keydown', function(e){ if (e.key === 'Enter'){ e.preventDefault(); add(); } });
@@ -901,7 +1017,7 @@ function checkImport(){
 function doImport(){
   if (!parsed || !ready) return;
   const touched = new Set();
-  parsed.newCats.forEach(n => { n.id = 'c-' + newId(); settings.categories.push({id:n.id, name:n.name, kind:n.kind, budget:0}); });
+  parsed.newCats.forEach(n => { n.id = 'c-' + newId(); settings.categories.push({id:n.id, name:n.name, kind:n.kind, budget:0, role:'spend', priority:false}); });
   parsed.rows.forEach(g => {
     const c = g.cat ? settings.categories.find(x => x.kind === g.kind && x.name.toLowerCase() === g.cat.toLowerCase()) : null;
     const ym = monthOf(g.date);

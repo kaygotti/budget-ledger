@@ -83,7 +83,7 @@ applyTheme(getTheme(), false);
 function buildNav(){
   nav.textContent = '';
   const link = (id, label, href) => h('a', {href:href, 'aria-current':opts.page === id ? 'page' : null}, label);
-  nav.append(link('home', 'Home', 'index.html'), link('dashboard', 'Dashboard', 'dashboard.html'));
+  nav.append(link('home', 'Home', 'index.html'), link('dashboard', 'Dashboard', 'dashboard.html'), link('goals', 'Goals', 'goals.html'));
   if (opts.onCategories) nav.append(h('button', {type:'button', onclick:function(){ navDlg.close(); opts.onCategories(); }}, 'Categories and budgets'));
   else nav.append(h('a', {href:'index.html?open=categories'}, 'Categories and budgets'));
   if (opts.onAccount) nav.append(h('button', {type:'button', onclick:function(){ navDlg.close(); opts.onAccount(); }}, 'Account and data'));
@@ -266,8 +266,64 @@ function starterSettings(){
   return {categories:[e('Housing'), e('Groceries'), e('Eating out'), e('Transportation'), e('Utilities and phone'), e('Subscriptions'), e('Business costs'), e('Fun'), e('Everything else'), i('Client work'), i('Other income')], recurring:[]};
 }
 
+/* ---------- shared normalizers ---------- */
+function normRole(r){
+  return r === 'save' || r === 'debt' ? r : 'spend';
+}
+function normMoneyNum(v){
+  const n = +v;
+  return isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+}
+function normBalances(b){
+  const out = {};
+  if (b && typeof b === 'object' && !Array.isArray(b)){
+    Object.keys(b).forEach(function(k){
+      if (/^\d{4}-\d{2}$/.test(k)){
+        const n = +b[k];
+        if (isFinite(n) && n >= 0) out[k] = Math.round(n * 100) / 100;
+      }
+    });
+  }
+  return out;
+}
+function normGoals(d){
+  d = d && typeof d === 'object' ? d : {};
+  const accounts = (Array.isArray(d.accounts) ? d.accounts : [])
+    .filter(a => a && a.id && String(a.name || '').trim())
+    .map(a => {
+      const t = a.type;
+      const type = t === 'savings' || t === 'investment' || t === 'retirement' || t === 'other' ? t : 'savings';
+      return {
+        id:String(a.id).trim(),
+        name:String(a.name).trim().slice(0, 60),
+        type:type,
+        target:normMoneyNum(a.target),
+        balances:normBalances(a.balances)
+      };
+    });
+  const debts = (Array.isArray(d.debts) ? d.debts : [])
+    .filter(x => x && x.id && String(x.name || '').trim())
+    .map(x => {
+      const rawApr = +x.apr;
+      const apr = isFinite(rawApr) && rawApr >= 0 ? Math.round(rawApr * 1000) / 1000 : 0;
+      return {
+        id:String(x.id).trim(),
+        name:String(x.name).trim().slice(0, 60),
+        balance:normMoneyNum(x.balance),
+        apr:apr,
+        minPayment:normMoneyNum(x.minPayment),
+        balances:normBalances(x.balances)
+      };
+    });
+  return {
+    monthlySavingsTarget:normMoneyNum(d.monthlySavingsTarget),
+    accounts:accounts,
+    debts:debts
+  };
+}
+
 /* ---------- start ---------- */
-// opts: page ('home' | 'dashboard'), onEnter(user), onLeave(), onName(name),
+// opts: page ('home' | 'dashboard' | 'goals'), onEnter(user), onLeave(), onName(name),
 //       onCategories(), onAccount(), hasUnsaved().
 function start(o){
   opts = o || {};
@@ -284,5 +340,5 @@ function start(o){
   });
 }
 
-window.Shell = {sb:sb, $:$, h:h, s:s, settle:settle, toast:toast, hideToast:hideToast, start:start, nameOf:nameOf, members:members, starterSettings:starterSettings, setAccountLabel:setAccountLabel, user:function(){ return user; }};
+window.Shell = {sb:sb, $:$, h:h, s:s, settle:settle, toast:toast, hideToast:hideToast, start:start, nameOf:nameOf, members:members, starterSettings:starterSettings, normRole:normRole, normGoals:normGoals, setAccountLabel:setAccountLabel, user:function(){ return user; }};
 })();

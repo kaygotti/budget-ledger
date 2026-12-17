@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Goals, Budget ledger</title>
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%92%B8%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/app.css?v=6">
+</head>
+<body>
+<main class="wrap" id="appView" hidden>
+
+  <div class="filters">
+    <div class="tabs" role="tablist" aria-label="Whose goals" id="whoTabs" hidden></div>
+    <div class="filterset">
+      <div class="goal-tabs" role="tablist" aria-label="Goals view" id="goalTabs" style="margin-bottom:0">
+        <button class="goal-tab" type="button" role="tab" id="gtab-savings" data-view="savings" aria-selected="true" aria-controls="goalsView" tabindex="0">Savings &amp; Investments</button>
+        <button class="goal-tab" type="button" role="tab" id="gtab-debt" data-view="debt" aria-selected="false" aria-controls="goalsView" tabindex="-1">Debt Payoff</button>
+      </div>
+      <span id="gStatus" class="status" role="status" aria-live="polite"></span>
+    </div>
+  </div>
+
+  <div id="goalsView" class="dash" role="tabpanel" aria-labelledby="gtab-savings" tabindex="-1"></div>
+
+</main>
+
+<dialog id="acctEditDlg" aria-labelledby="acctEditTitle">
+  <div class="dlghead">
+    <h2 id="acctEditTitle">Add account</h2>
+    <button class="iconbtn" id="aeClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <form id="acctEditForm" novalidate>
+    <div class="dgrid">
+      <label class="f wide"><span>Account name</span><input id="aeName" type="text" maxlength="60" autocomplete="off" placeholder="Roth IRA, High-Yield Savings, 401(k)"></label>
+      <label class="f"><span>Account type</span>
+        <select id="aeType">
+          <option value="savings">Savings</option>
+          <option value="investment">Investment</option>
+          <option value="retirement">Retirement</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label class="f"><span>Target balance (optional)</span><input id="aeTarget" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="25000"></label>
+      <label class="f"><span id="aeBalLabel">Current balance</span><input id="aeBal" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
+      <label class="f"><span>Balance month</span><select id="aeMonth"></select></label>
+    </div>
+    <p id="aeErr" class="err" role="alert" hidden></p>
+    <div class="actions">
+      <button class="btn danger" id="aeDelete" type="button" hidden>Delete account</button>
+      <span class="sp"></span>
+      <button class="btn" id="aeCancel" type="button">Cancel</button>
+      <button class="btn primary" id="aeSave" type="submit">Save account</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="checkinDlg" class="sticky-dlg" aria-labelledby="checkinTitle">
+  <div class="dlghead">
+    <h2 id="checkinTitle">30-second balance check-in</h2>
+    <button class="iconbtn" id="ckClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <form id="checkinForm" novalidate style="display:flex;flex-direction:column;min-height:0;flex:1 1 auto">
+    <div class="dlgbody">
+      <p class="steps">Tab through and update your month-end balances in one go. Everything is pre-filled from your last recorded balance.</p>
+      <div class="dgrid" style="margin-bottom:14px">
+        <label class="f"><span>Check-in month</span><select id="ckMonth"></select></label>
+      </div>
+      <div id="ckBody"></div>
+      <p id="ckErr" class="err" role="alert" hidden></p>
+    </div>
+    <div class="dlgfoot">
+      <span id="ckHint" class="status"></span>
+      <span class="sp"></span>
+      <button class="btn" id="ckCancel" type="button">Cancel</button>
+      <button class="btn primary" id="ckSave" type="submit">Save balances</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="debtEditDlg" aria-labelledby="debtEditTitle">
+  <div class="dlghead">
+    <h2 id="debtEditTitle">Add debt</h2>
+    <button class="iconbtn" id="deClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <form id="debtEditForm" novalidate>
+    <div class="dgrid">
+      <label class="f wide"><span>Debt name</span><input id="deName" type="text" maxlength="60" autocomplete="off" placeholder="Chase Sapphire, Auto Loan, Student Loan"></label>
+      <label class="f"><span>Current balance</span><input id="deBal" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="4200.00"></label>
+      <label class="f"><span>APR (%)</span><input id="deApr" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="24.99"></label>
+      <label class="f wide"><span>Minimum monthly payment</span><input id="deMin" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="125.00"></label>
+    </div>
+    <p id="deErr" class="err" role="alert" hidden></p>
+    <div class="actions">
+      <button class="btn danger" id="deDelete" type="button" hidden>Delete debt</button>
+      <span class="sp"></span>
+      <button class="btn" id="deCancel" type="button">Cancel</button>
+      <button class="btn primary" id="deSave" type="submit">Save debt</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="tip" class="tip" role="presentation" hidden></div>
+
+<script src="assets/supabase.js?v=2.117.2"></script>
+<script src="assets/shell.js?v=5"></script>
+<script src="assets/goals.js?v=1"></script>
+</body>
+</html>

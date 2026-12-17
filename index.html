@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css?v=5">
+<link rel="stylesheet" href="assets/app.css?v=6">
 </head>
 <body>
 <main class="wrap" id="appView" hidden>
@@ -112,7 +112,7 @@
     <button class="iconbtn" id="catClose" type="button" aria-label="Close">&times;</button>
   </div>
   <div class="dlgbody">
-    <p class="steps">Changes save as you make them. Leave a budget blank if you only want to track a category.</p>
+    <p class="steps">Changes save as you make them. Leave an amount blank to just track a category. <strong>Spending</strong> is a monthly cap; <strong>Savings / Investing</strong> and <strong>Debt payoff</strong> are monthly targets where beating your goal is a win. Star a category to pin it to the top of Budget.</p>
     <div id="catBody"></div>
     <p id="catNote" class="dnote" role="status" hidden></p>
   </div>
@@ -148,7 +148,7 @@
 <div id="tip" class="tip" role="presentation" hidden></div>
 
 <script src="assets/supabase.js?v=2.117.2"></script>
-<script src="assets/shell.js?v=4"></script>
-<script src="assets/ledger.js?v=4"></script>
+<script src="assets/shell.js?v=5"></script>
+<script src="assets/ledger.js?v=5"></script>
 </body>
 </html>

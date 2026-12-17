@@ -2,10 +2,11 @@
 -- This file documents what is set up in the project. It holds no personal data.
 
 -- One row per document per account: 'settings' (categories, budgets, repeating
--- entries) and one 'm-YYYY-MM' row for each month of entries.
+-- entries), 'goals' (savings/investment accounts and debt payoff targets),
+-- and one 'm-YYYY-MM' row for each month of entries.
 create table public.ledger_docs (
   user_id    uuid        not null default auth.uid() references auth.users(id) on delete cascade,
-  key        text        not null check (key = 'settings' or key ~ '^m-[0-9]{4}-[0-9]{2}$'),
+  key        text        not null check (key in ('settings', 'goals') or key ~ '^m-[0-9]{4}-[0-9]{2}$'),
   body       jsonb       not null check (jsonb_typeof(body) = 'object' and octet_length(body::text) <= 524288),
   updated_at timestamptz not null default now(),
   primary key (user_id, key)
