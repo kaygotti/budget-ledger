@@ -60,7 +60,20 @@ create function public.ledger_read(target uuid) returns table (key text, body js
       );
   $$;
 
+-- All ledger members' documents in one call, read-only. Answers only when the
+-- caller is on the ledger. Used by the Dashboard's Combined household view.
+create or replace function public.ledger_read_all() returns table (user_id uuid, key text, body jsonb)
+  language sql stable security definer set search_path = ''
+  as $$
+    select d.user_id, d.key, d.body
+    from public.ledger_docs d
+    join public.ledger_members m on m.user_id = d.user_id
+    where exists (select 1 from public.ledger_members me where me.user_id = (select auth.uid()));
+  $$;
+
 revoke all on function public.ledger_people() from public, anon;
 revoke all on function public.ledger_read(uuid) from public, anon;
+revoke all on function public.ledger_read_all() from public, anon;
 grant execute on function public.ledger_people() to authenticated;
 grant execute on function public.ledger_read(uuid) to authenticated;
+grant execute on function public.ledger_read_all() to authenticated;

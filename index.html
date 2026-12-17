@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css?v=4">
+<link rel="stylesheet" href="assets/app.css?v=5">
 </head>
 <body>
 <main class="wrap" id="appView" hidden>
@@ -40,7 +40,7 @@
         <label><input type="radio" name="aKind" value="income"><span>Money in</span></label>
       </div>
       <label class="f f-amt"><span>Amount</span><input id="aAmt" class="num" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
-      <label class="f f-note"><span>What was it?</span><input id="aNote" type="text" list="notes" autocomplete="off" maxlength="120" placeholder="Groceries, client invoice, rent"></label>
+      <label class="f f-note"><span>What was it?</span><input id="aNote" type="text" list="notes" autocomplete="off" maxlength="120" placeholder="Groceries, rent, invoice"></label>
       <label class="f f-cat"><span>Category</span><select id="aCat"></select></label>
       <label class="f f-date"><span>Date</span><input id="aDate" type="date"></label>
       <button id="aAdd" class="btn primary" type="button" disabled>Add entry</button>
@@ -55,6 +55,15 @@
   <div class="cols">
     <section class="sheet" aria-labelledby="entTitle">
       <div class="sheethead"><h2 id="entTitle">Entries</h2><div id="filterNote"></div></div>
+      <div class="ledgerbar" id="ledgerBar">
+        <input id="lSearch" type="search" placeholder="Search entries…" autocomplete="off" aria-label="Search entries">
+        <div class="seg compact" role="radiogroup" aria-label="Filter by type">
+          <label><input type="radio" name="lKind" value="all" checked><span>All</span></label>
+          <label><input type="radio" name="lKind" value="expense"><span>Out</span></label>
+          <label><input type="radio" name="lKind" value="income"><span>In</span></label>
+        </div>
+        <label class="check inline"><input type="checkbox" id="lAllMonths"> All months</label>
+      </div>
       <div id="ledger"></div>
     </section>
     <aside>
@@ -71,7 +80,10 @@
 </main>
 
 <dialog id="editDlg" aria-labelledby="editTitle">
-  <h2 id="editTitle">Edit entry</h2>
+  <div class="dlghead">
+    <h2 id="editTitle">Edit entry</h2>
+    <button class="iconbtn" id="eClose" type="button" aria-label="Close">&times;</button>
+  </div>
   <div class="dgrid" id="editGrid">
     <div class="wide">
       <div class="seg" role="radiogroup" aria-label="Entry type">
@@ -81,9 +93,10 @@
     </div>
     <label class="f"><span>Amount</span><input id="eAmt" class="num" type="text" inputmode="decimal" autocomplete="off"></label>
     <label class="f"><span>Date</span><input id="eDate" type="date"></label>
-    <label class="f wide"><span>What was it?</span><input id="eNote" type="text" maxlength="120" autocomplete="off"></label>
+    <label class="f wide"><span>What was it?</span><input id="eNote" type="text" list="notes" maxlength="120" autocomplete="off"></label>
     <label class="f wide"><span>Category</span><select id="eCat"></select></label>
   </div>
+  <div id="eRecBox"></div>
   <p id="eErr" class="err" role="alert" hidden></p>
   <div class="actions">
     <button class="btn danger" id="eDelete" type="button">Delete entry</button>
@@ -93,16 +106,36 @@
   </div>
 </dialog>
 
-<dialog id="catDlg" aria-labelledby="catTitle">
-  <h2 id="catTitle">Categories and budgets</h2>
-  <p class="steps">Changes save as you make them. Leave a budget blank if you only want to track a category.</p>
-  <div id="catBody"></div>
-  <p id="catNote" class="dnote" role="status" hidden></p>
-  <div class="actions"><span class="sp"></span><button class="btn primary" id="catDone" type="button">Done</button></div>
+<dialog id="catDlg" class="sticky-dlg" aria-labelledby="catTitle">
+  <div class="dlghead">
+    <h2 id="catTitle">Categories and budgets</h2>
+    <button class="iconbtn" id="catClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <div class="dlgbody">
+    <p class="steps">Changes save as you make them. Leave a budget blank if you only want to track a category.</p>
+    <div id="catBody"></div>
+    <p id="catNote" class="dnote" role="status" hidden></p>
+  </div>
+  <div class="dlgfoot">
+    <span class="sp"></span>
+    <button class="btn primary" id="catDone" type="button">Done</button>
+  </div>
+</dialog>
+
+<dialog id="acctDlg" aria-labelledby="acctTitle">
+  <div class="dlghead">
+    <h2 id="acctTitle">Account and data</h2>
+    <button class="iconbtn" id="acctClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <div id="acctBody"></div>
+  <div class="actions"><span class="sp"></span><button class="btn primary" id="acctDone" type="button">Done</button></div>
 </dialog>
 
 <dialog id="impDlg" aria-labelledby="impTitle">
-  <h2 id="impTitle">Import from a sheet</h2>
+  <div class="dlghead">
+    <h2 id="impTitle">Import from a sheet</h2>
+    <button class="iconbtn" id="impClose" type="button" aria-label="Close">&times;</button>
+  </div>
   <p class="steps">In Google Sheets, select your rows and copy them, then paste here. Put the columns in this order: date, description, category, amount. A header row is fine, and a fifth column saying income or expense is optional.</p>
   <label class="f"><span>Pasted rows</span><textarea id="impText" spellcheck="false" placeholder="10/02/2026	Groceries	Food	84.12"></textarea></label>
   <p id="impPreview" class="dnote" role="status"></p>
@@ -112,8 +145,10 @@
   </div>
 </dialog>
 
+<div id="tip" class="tip" role="presentation" hidden></div>
+
 <script src="assets/supabase.js?v=2.117.2"></script>
-<script src="assets/shell.js?v=3"></script>
-<script src="assets/ledger.js?v=3"></script>
+<script src="assets/shell.js?v=4"></script>
+<script src="assets/ledger.js?v=4"></script>
 </body>
 </html>

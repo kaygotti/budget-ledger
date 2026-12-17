@@ -32,7 +32,8 @@ const compactMoney = cents => '$' + Math.round(cents / 100).toLocaleString('en-U
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /* ---------- state ---------- */
-let me = null, people = [], who = null, range = 6, focus = thisMonth();
+const ALL_ID = '__all__';
+let me = null, myName = '', people = [], who = null, range = 6, focus = thisMonth(), cmpMode = 'dollar';
 let cache = {}, loading = {}, failedFor = null, lastWidth = 0;
 
 /* ---------- data ---------- */
@@ -53,6 +54,29 @@ function parse(rows){
     }
   });
   return p;
+}
+function buildCombined(){
+  const catMap = new Map(), months = {};
+  const normId = (kind, name) => 'n:' + kind + ':' + name.trim().toLowerCase();
+  people.forEach(function(member){
+    const p = cache[member.user_id];
+    if (!p) return;
+    const localLookup = {};
+    p.cats.forEach(function(c){
+      const nid = normId(c.kind, c.name);
+      localLookup[c.kind + '|' + c.id] = nid;
+      if (!catMap.has(nid)) catMap.set(nid, {id:nid, name:c.name, kind:c.kind, budget:c.budget});
+      else catMap.get(nid).budget += c.budget;
+    });
+    Object.keys(p.months).forEach(function(ym){
+      if (!months[ym]) months[ym] = [];
+      p.months[ym].forEach(function(it){
+        const mapped = localLookup[it.kind + '|' + it.cat] || '';
+        months[ym].push({amount:it.amount, kind:it.kind, cat:mapped, date:it.date, note:it.note, owner:member.name});
+      });
+    });
+  });
+  return {cats:Array.from(catMap.values()), months:months, at:Date.now(), combined:true};
 }
 // Which category line an entry belongs to; entries whose category no longer exists count as Uncategorized.
 function keyOf(p, i){
@@ -84,19 +108,48 @@ function model(p){
   const logged = ms.filter(m => (p.months[m] || []).length > 0);   // months with at least one entry of any kind
   return {ms:ms, prev:prev, st:st, rows:rows, budget:budget, budgeted:budgeted, any:any, logged:logged};
 }
-async function fetchPerson(id){
+async function fetchPerson(id, quiet){
   const forMe = me;
   loading[id] = true; if (failedFor === id) failedFor = null;
-  if (who === id) paint();
+  if (!quiet && who === id) paint();
   // Your own rows come straight from the table. Someone else's come through the
   // database's shared-read function, which only answers for people on the ledger.
   const q = id === forMe.id ? sb.from('ledger_docs').select('key,body').eq('user_id', id) : sb.rpc('ledger_read', {target:id});
   const res = await settle(q);
-  if (me !== forMe) return;
+  if (me !== forMe) return false;
   delete loading[id];
-  if (res.error || !Array.isArray(res.data)){ if (!cache[id]) failedFor = id; }
-  else cache[id] = parse(res.data);
-  if (who === id) paint();
+  if (res.error || !Array.isArray(res.data)){ if (!cache[id]) failedFor = id; if (!quiet && who === id) paint(); return false; }
+  cache[id] = parse(res.data);
+  if (!quiet && who === id) paint();
+  return true;
+}
+async function fetchAll(){
+  const forMe = me;
+  loading[ALL_ID] = true; if (failedFor === ALL_ID) failedFor = null;
+  if (who === ALL_ID) paint();
+  const res = await settle(sb.rpc('ledger_read_all'));
+  if (me !== forMe) return;
+  if (!res.error && Array.isArray(res.data)){
+    const grouped = {};
+    res.data.forEach(function(r){
+      if (!r || !r.user_id) return;
+      const uid = String(r.user_id);
+      if (!grouped[uid]) grouped[uid] = [];
+      grouped[uid].push({key:r.key, body:r.body});
+    });
+    people.forEach(function(p){ cache[p.user_id] = parse(grouped[p.user_id] || []); });
+    cache[ALL_ID] = buildCombined();
+    delete loading[ALL_ID];
+    if (who === ALL_ID) paint();
+    return;
+  }
+  // Fallback if ledger_read_all is not available: fetch each member individually.
+  const results = await Promise.all(people.map(p => fetchPerson(p.user_id, true)));
+  if (me !== forMe) return;
+  delete loading[ALL_ID];
+  if (results.some(Boolean)) cache[ALL_ID] = buildCombined();
+  else if (!cache[ALL_ID]) failedFor = ALL_ID;
+  if (who === ALL_ID) paint();
 }
 
 /* ---------- tooltip ---------- */
@@ -133,7 +186,7 @@ function bindTip(el, title, rowsFn){
 function columns(box, o){
   box.textContent = '';
   const W = Math.max(220, Math.floor(box.clientWidth)), H = o.height;
-  const mL = o.mini ? 0 : 46, mR = o.mini ? 0 : 4, mT = o.mini ? 22 : 16, mB = o.mini ? 18 : 36;
+  const mL = o.mini ? 0 : 46, mR = o.mini ? 0 : 4, mT = o.mini ? 30 : 16, mB = o.mini ? 18 : 36;
   const pw = W - mL - mR, ph = H - mT - mB, n = o.months.length, band = pw / n, y0 = mT + ph;
   let top = o.line || 0;
   o.values.forEach(v => v.forEach(c => { if (c > top) top = c; }));
@@ -193,11 +246,13 @@ function columns(box, o){
   svg.append(s('line', {x1:mL, x2:W - mR, y1:y0 + .5, y2:y0 + .5, class:'axis'}));
   if (o.line){ const yy = Math.round(y(o.line)) + .5; svg.append(s('line', {x1:mL, x2:W - mR, y1:yy, y2:yy, class:'ref'})); }
   if (o.mini && peak >= 0){            // label only the tallest column
-    const cx = Math.min(W - 18, Math.max(18, peak * band + band / 2));
-    let ly = y(peakV) - 6;
-    if (o.split && peakV > o.split) ly = Math.min(ly, y(o.split) - 11);     // clear the over-budget cap
-    if (o.line && Math.abs(ly - 4 - y(o.line)) < 9) ly = y(o.line) - 5;      // never sit on the budget line
-    svg.append(s('text', {x:cx, y:Math.max(10, ly), 'text-anchor':'middle', class:'on'}, compact(Math.round(peakV / 100))));
+    const labelTxt = peakV < 1000000 ? compactMoney(peakV) : compact(Math.round(peakV / 100));
+    const padX = Math.max(22, labelTxt.length * 3.8);
+    const cx = Math.min(W - padX, Math.max(padX, peak * band + band / 2));
+    let ly = y(peakV) - 9;
+    if (o.split && peakV > o.split) ly = Math.min(ly, y(o.split) - 13);
+    if (o.line && Math.abs(ly - 3 - y(o.line)) < 13) ly = y(o.line) - 9;
+    svg.append(s('text', {x:cx, y:Math.max(12, ly), 'text-anchor':'middle', class:'on peak'}, labelTxt));
   }
   box.append(svg);
 }
@@ -218,20 +273,30 @@ function tile(label, value){
   return t;
 }
 function sheet(title){
-  const sec = h('section', {class:'sheet'}, h('h2', null, title));
+  const sec = h('section', {class:'sheet'}, typeof title === 'string' ? h('h2', null, title) : title);
   for (let i = 1; i < arguments.length; i++) if (arguments[i]) sec.append(arguments[i]);
   return sec;
 }
 function table(head, rows){
   const t = h('table', {class:'tbl'}, h('thead', null, h('tr', null, ...head.map((c, i) => h('th', {scope:'col', class:i ? null : 'l'}, c)))));
   const tb = h('tbody');
-  rows.forEach(r => tb.append(h('tr', null, ...r.map((c, i) => i ? h('td', null, c) : h('th', {scope:'row', class:'l'}, c)))));
+  rows.forEach(r => tb.append(h('tr', null, ...r.map((c, i) => {
+    if (i === 0) return h('th', {scope:'row', class:'l'}, c);
+    if (c && typeof c === 'object' && 'text' in c) return h('td', {class:c.cls || null}, c.text);
+    return h('td', null, c);
+  }))));
   t.append(tb);
   return h('div', {class:'tblwrap'}, t);
 }
 
 /* ---------- the page ---------- */
-const person = () => people.find(p => p.user_id === who) || {name:''};
+const tabList = () => people.length >= 2 ? people.concat([{user_id:ALL_ID, name:'Combined'}]) : people;
+const person = () => tabList().find(p => p.user_id === who) || {name:''};
+function syncAccountLabel(){
+  if (!Shell.setAccountLabel || !me) return;
+  if (who && who !== me.id && myName) Shell.setAccountLabel('Signed in as ' + myName);
+  else Shell.setAccountLabel(null);
+}
 function syncControls(){
   const end = thisMonth(), start = shiftMonth(end, -(range - 1));
   if (focus < start) focus = start; if (focus > end) focus = end;
@@ -239,40 +304,48 @@ function syncControls(){
   $('#dPrev').disabled = focus <= start; $('#dNext').disabled = focus >= end;
 }
 function renderTabs(){
-  const box = $('#whoTabs'); box.textContent = ''; box.hidden = people.length < 2;
-  people.forEach(function(p, i){
+  const box = $('#whoTabs'), tabs = tabList();
+  box.textContent = ''; box.hidden = tabs.length < 2;
+  tabs.forEach(function(p, i){
     const on = p.user_id === who;
     const b = h('button', {class:'tab', type:'button', role:'tab', id:'tab-' + i, 'aria-selected':on ? 'true' : 'false', 'aria-controls':'dash', tabindex:on ? '0' : '-1'}, p.name);
     b.addEventListener('click', function(){ pick(p.user_id); });
     b.addEventListener('keydown', function(e){
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
       e.preventDefault();
-      const nx = people[(i + (e.key === 'ArrowRight' ? 1 : people.length - 1)) % people.length];
+      const nx = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
       pick(nx.user_id); const t = $('#whoTabs [aria-selected=true]'); if (t) t.focus();
     });
     box.append(b);
     if (on) $('#dash').setAttribute('aria-labelledby', 'tab-' + i);
   });
+  syncAccountLabel();
 }
 function pick(id){
   if (id === who) return;
   who = id; renderTabs();
+  if (id === ALL_ID){
+    const stale = !cache[ALL_ID] || Date.now() - cache[ALL_ID].at > 60000 || people.some(p => !cache[p.user_id]);
+    if (stale) fetchAll(); else paint();
+    return;
+  }
   if (!cache[id] || Date.now() - cache[id].at > 60000) fetchPerson(id); else paint();
 }
 function setFocus(m){ focus = m; syncControls(); paint(); }
 
 function paint(){
   hideTip();
-  const box = $('#dash'), p = cache[who], name = person().name, mine = me && who === me.id;
+  const box = $('#dash'), p = cache[who], isAll = who === ALL_ID, name = person().name, mine = me && who === me.id;
   box.classList.toggle('stale', !!loading[who]);
   box.setAttribute('aria-busy', loading[who] ? 'true' : 'false');
+  syncAccountLabel();
   if (!p){
     if (failedFor === who){
       box.classList.remove('stale'); box.textContent = '';
       box.append(h('section', {class:'sheet'},
-        h('h1', {class:'dashtitle'}, (mine ? 'Your' : name + '’s') + ' budget did not load.'),
+        h('h1', {class:'dashtitle'}, (isAll ? 'The combined' : mine ? 'Your' : name + '’s') + ' budget did not load.'),
         h('p', {class:'sub'}, 'Check your connection, then load it again.'),
-        h('button', {class:'btn primary panelbtn', type:'button', onclick:function(){ fetchPerson(who); }}, 'Load again')));
+        h('button', {class:'btn primary panelbtn', type:'button', onclick:function(){ if (isAll) fetchAll(); else fetchPerson(who); }}, 'Load again')));
     } else if (!box.childElementCount) box.append(h('p', {class:'empty'}, 'Loading'));
     return;                                  // otherwise keep the last picture, dimmed, until the new one arrives
   }
@@ -280,8 +353,11 @@ function paint(){
   const M = model(p), cur = M.st[focus], was = M.st[M.prev], prevName = monthName(M.prev), focName = monthName(focus);
   const cIn = css('--c-in'), cOut = css('--c-out'), cSoft = css('--c-out-soft'), cOver = css('--c-over'), cRef = css('--ink');
   box.textContent = '';
-  box.append(h('h1', {class:'dashtitle'}, (name ? name + '’s ' : '') + longMonth(focus)),
-    h('p', {class:'sub'}, 'Compared with ' + prevName + '. Pick another month from the chart or the arrows.'));
+  const heading = isAll ? 'Household \u00B7 ' + longMonth(focus) : (name ? name + '’s ' : '') + longMonth(focus);
+  const subTxt = isAll
+    ? 'Combined across ' + people.map(x => x.name).join(' and ') + ', compared with ' + prevName + '.'
+    : 'Compared with ' + prevName + '. Pick another month from the chart or the arrows.';
+  box.append(h('h1', {class:'dashtitle'}, heading), h('p', {class:'sub'}, subTxt));
 
   /* headline numbers for the chosen month */
   const left = cur.inc - cur.exp, wasLeft = was.inc - was.exp, spent = M.budgeted(focus);
@@ -292,7 +368,7 @@ function paint(){
     bt = tile('Budget used', money(spent), h('div', {class:'of'}, 'of ' + money(M.budget) + ' budgeted'), m,
       h('div', {class:'delta' + (room < 0 ? ' overtxt' : '')}, room < 0 ? 'Over budget by ' + money(-room) : money(room) + ' left to spend'));
   } else {
-    bt = tile('Budget used', 'None set', h('div', {class:'delta'}, mine ? h('a', {href:'index.html?open=categories'}, 'Set budgets') : name + ' has no budgets yet'));
+    bt = tile('Budget used', 'None set', h('div', {class:'delta'}, mine ? h('a', {href:'index.html?open=categories'}, 'Set budgets') : (isAll ? 'No budgets set yet' : name + ' has no budgets yet')));
   }
   box.append(h('div', {class:'kpis'},
     tile('Money in', money(cur.inc), delta(cur.inc, was.inc, true, prevName)),
@@ -302,7 +378,7 @@ function paint(){
 
   if (!M.any){
     box.append(h('section', {class:'sheet'},
-      h('p', {class:'empty'}, (mine ? 'You have' : name + ' has') + ' nothing logged in the last ' + range + ' months, so there is nothing to chart yet.'),
+      h('p', {class:'empty'}, (isAll ? 'Nothing has been' : mine ? 'You have nothing' : name + ' has nothing') + ' logged in the last ' + range + ' months, so there is nothing to chart yet.'),
       mine ? h('a', {class:'btn primary linkish', href:'index.html'}, 'Add an entry') : null));
     return;
   }
@@ -331,32 +407,80 @@ function paint(){
     });
   } else {
     box.append(sheet('Spending against budget', h('p', {class:'empty'},
-      mine ? 'No budgets set yet. Give your categories a monthly amount and this chart compares each month against it.' : name + ' has not set any budgets yet.'),
+      mine ? 'No budgets set yet. Give your categories a monthly amount and this chart compares each month against it.' : (isAll ? 'No one on the ledger has set budgets yet.' : name + ' has not set any budgets yet.')),
       mine ? h('a', {class:'btn linkish', href:'index.html?open=categories'}, 'Set budgets') : null));
   }
 
   /* this month against last month, category by category */
-  const rows = M.rows.map(r => ({key:r.key, name:r.name, budget:r.budget, now:cur.by[r.key] || 0, was:was.by[r.key] || 0}))
-    .filter(r => r.now || r.was || r.budget).sort((a, b) => b.now - a.now || b.was - a.was);
-  const cmp = sheet(focName + ' compared with ' + prevName + ', by category');
-  if (!rows.length) cmp.append(h('p', {class:'empty'}, 'No spending in either month.'));
+  const rawRows = M.rows.map(r => ({key:r.key, name:r.name, budget:r.budget, now:cur.by[r.key] || 0, was:was.by[r.key] || 0}))
+    .filter(r => r.now || r.was || r.budget);
+  const hasAnyBudget = rawRows.some(r => r.budget > 0);
+  const effectiveMode = hasAnyBudget ? cmpMode : 'dollar';
+  const cmpHead = h('div', {class:'sheethead'}, h('h2', null, focName + ' compared with ' + prevName + ', by category'));
+  if (hasAnyBudget){
+    const modeSeg = h('div', {class:'seg compact', role:'radiogroup', 'aria-label':'Bar scale'});
+    [['dollar', 'By dollar'], ['pct', '% of budget']].forEach(function(pair){
+      const inp = h('input', {type:'radio', name:'cmpScale', value:pair[0], checked:effectiveMode === pair[0]});
+      inp.addEventListener('change', function(){ if (inp.checked){ cmpMode = pair[0]; paint(); } });
+      modeSeg.append(h('label', null, inp, h('span', null, pair[1])));
+    });
+    cmpHead.append(modeSeg);
+  }
+  const cmp = sheet(cmpHead);
+  if (!rawRows.length) cmp.append(h('p', {class:'empty'}, 'No spending in either month.'));
   else {
-    const scale = Math.max.apply(null, rows.map(r => Math.max(r.now, r.was, r.budget))) || 1;
-    cmp.append(legend([cOut, focName], [cSoft, prevName], rows.some(r => r.budget) ? [cRef, 'Budget', true] : null),
+    const rows = effectiveMode === 'pct'
+      ? rawRows.slice().sort((a, b) => {
+          if (!!b.budget !== !!a.budget) return b.budget ? 1 : -1;
+          if (a.budget && b.budget) return (b.now / b.budget) - (a.now / a.budget) || b.now - a.now;
+          return b.now - a.now || b.was - a.was;
+        })
+      : rawRows.slice().sort((a, b) => b.now - a.now || b.was - a.was);
+    const scaleDollar = Math.max.apply(null, rows.map(r => Math.max(r.now, r.was, r.budget))) || 1;
+    const scalePct = Math.max(1.2, Math.max.apply(null, rows.filter(r => r.budget).map(r => Math.max(r.now, r.was) / r.budget).concat([1])));
+    const anyOver = rows.some(r => r.budget && r.now > r.budget);
+    cmp.append(legend([cOut, focName], anyOver ? [cOver, 'Over budget'] : null, [cSoft, prevName], hasAnyBudget ? [cRef, effectiveMode === 'pct' ? 'Budget (100%)' : 'Budget', true] : null),
       h('p', {class:'hint toph'}, 'Select a category to see its entries.'));
     rows.forEach(function(r){
       const bars = h('span', {class:'bars'});
-      const a = h('i', {class:'now'}); a.style.width = (r.now / scale * 100) + '%';
-      const b = h('i', {class:'was'}); b.style.width = (r.was / scale * 100) + '%';
-      bars.append(a, b);
-      if (r.budget){ const t = h('b', {title:'Budget ' + money(r.budget)}); t.style.left = 'calc(' + (r.budget / scale * 100) + '% - 1px)'; bars.append(t); }
+      const track = h('span', {class:'bartrack'});
+      let nowW, wasW, budPos = null, overW = 0;
+      if (effectiveMode === 'pct' && r.budget){
+        const nowR = r.now / r.budget, wasR = r.was / r.budget;
+        budPos = (1 / scalePct * 100);
+        if (nowR > 1){
+          nowW = (1 / scalePct * 100);
+          overW = ((nowR - 1) / scalePct * 100);
+        } else nowW = (nowR / scalePct * 100);
+        wasW = (wasR / scalePct * 100);
+      } else if (effectiveMode === 'pct' && !r.budget){
+        nowW = 0; wasW = 0;
+      } else {
+        if (r.budget && r.now > r.budget){
+          nowW = (r.budget / scaleDollar * 100);
+          overW = ((r.now - r.budget) / scaleDollar * 100);
+        } else nowW = (r.now / scaleDollar * 100);
+        wasW = (r.was / scaleDollar * 100);
+        if (r.budget) budPos = (r.budget / scaleDollar * 100);
+      }
+      if (nowW > 0){ const a = h('i', {class:'now'}); a.style.width = nowW + '%'; track.append(a); }
+      if (overW > 0){ const ov = h('i', {class:'over'}); ov.style.width = overW + '%'; track.append(ov); }
+      const b = h('i', {class:'was'}); b.style.width = wasW + '%';
+      if (effectiveMode === 'pct' && !r.budget){
+        bars.append(h('span', {class:'hint', style:'margin:0'}, 'No monthly budget set'));
+      } else {
+        bars.append(track, b);
+        if (budPos !== null){ const t = h('b', {title:'Budget ' + money(r.budget)}); t.style.left = 'calc(' + budPos + '% - 1px)'; bars.append(t); }
+      }
       const d = r.now - r.was;
-      cmp.append(h('button', {class:'cmp', type:'button', 'aria-haspopup':'dialog', onclick:function(){ showEntries(p, M, r, mine, name); }},
+      const pctLabel = effectiveMode === 'pct' && r.budget ? Math.round(r.now / r.budget * 100) + '% of ' + compactMoney(r.budget) : null;
+      cmp.append(h('button', {class:'cmp', type:'button', 'aria-haspopup':'dialog', onclick:function(){ showEntries(p, M, r, mine, isAll ? '' : name); }},
         h('span', {class:'nm'}, r.name),
         bars,
         h('span', {class:'num'}, h('strong', null, money(r.now)),
-          h('small', null, d === 0 ? 'Same as ' + prevName : money(Math.abs(d)) + (d > 0 ? ' more' : ' less')),
-          r.budget && r.now > r.budget ? h('small', {class:'overtxt'}, 'Over budget by ' + money(r.now - r.budget)) : null)));
+          h('small', null, pctLabel || (d === 0 ? 'Same as ' + prevName : money(Math.abs(d)) + (d > 0 ? ' more' : ' less'))),
+          r.budget && r.now > r.budget ? h('small', {class:'overtxt'}, 'Over budget by ' + money(r.now - r.budget)) : null),
+        h('span', {class:'chev', 'aria-hidden':'true'}, '\u203A')));
     });
   }
   box.append(cmp);
@@ -370,15 +494,23 @@ function paint(){
     const c = h('div', {class:'chart'});
     minis.append(h('div', {class:'mini'}, h('h3', null, r.name),
       h('p', null, (M.logged.length ? 'Averages ' + compactMoney(total / M.logged.length) + ' a month over ' + M.logged.length + (M.logged.length === 1 ? ' logged month' : ' logged months') : 'No months logged yet') + (r.budget ? ', budget ' + compactMoney(r.budget) : '')), c));
-    columns(c, {label:r.name + ', spending by month', months:M.ms, height:112, mini:true, values:[vals], colors:[cOut], split:r.budget || 0, line:r.budget || 0,
+    columns(c, {label:r.name + ', spending by month', months:M.ms, height:120, mini:true, values:[vals], colors:[cOut], split:r.budget || 0, line:r.budget || 0,
       tip:i => { const out = [{color:r.budget && vals[i] > r.budget ? cOver : cOut, value:money(vals[i]), label:r.name}]; if (r.budget) out.push({color:cRef, value:money(r.budget), label:'budget'}); return out; }});
   });
 
   /* the same numbers as tables */
   const t1 = table(['Month', 'Money in', 'Money out', 'Left'].concat(M.budget ? ['Budgeted spending', 'Budget'] : []),
-    M.ms.map(m => { const t = M.st[m]; return [shortMonth(m) + ' ' + m.slice(0, 4), money(t.inc), money(t.exp), (t.inc - t.exp < 0 ? '−' : '') + money(Math.abs(t.inc - t.exp))].concat(M.budget ? [money(M.budgeted(m)), money(M.budget)] : []); }));
+    M.ms.map(m => {
+      const t = M.st[m], bSpent = M.budgeted(m);
+      return [shortMonth(m) + ' ' + m.slice(0, 4), money(t.inc), money(t.exp), (t.inc - t.exp < 0 ? '−' : '') + money(Math.abs(t.inc - t.exp))]
+        .concat(M.budget ? [{text:money(bSpent), cls:bSpent > M.budget ? 'overcell' : null}, money(M.budget)] : []);
+    }));
   const t2 = table(['Category'].concat(M.ms.map(m => shortMonth(m) + ' ' + m.slice(2, 4)), ['Budget']),
-    mrows.map(r => [r.name].concat(M.ms.map(m => money(M.st[m].by[r.key] || 0)), [r.budget ? money(r.budget) : 'None'])));
+    mrows.map(r => [r.name].concat(M.ms.map(m => {
+      const v = M.st[m].by[r.key] || 0;
+      if (!v) return {text:'\u2014', cls:'zero'};
+      return {text:money(v), cls:r.budget && v > r.budget ? 'overcell' : null};
+    }), [r.budget ? money(r.budget) : {text:'\u2014', cls:'zero'}])));
   box.append(h('section', {class:'sheet'}, h('h2', null, 'The numbers behind the charts'),
     h('details', null, h('summary', null, 'Month by month'), t1),
     h('details', null, h('summary', null, 'Categories by month'), t2)));
@@ -396,19 +528,25 @@ function showEntries(p, M, r, mine, name){
   const total = groups.reduce((a, g) => a + g.items.reduce((x, i) => x + i.amount, 0), 0);
   const count = groups.reduce((a, g) => a + g.items.length, 0);
   const span = 'the last ' + range + ' months';
-  const who = mine ? 'Your' : (name ? name + '\u2019s' : 'All');
+  const whoTxt = p.combined ? 'Household' : mine ? 'Your' : (name ? name + '\u2019s' : 'All');
   entDlg.textContent = '';
   entDlg.append(
     h('div', {class:'enthead'}, h('h2', {id:'entTitle'}, r.name),
       h('button', {class:'iconbtn', type:'button', 'aria-label':'Close', onclick:function(){ entDlg.close(); }}, '\u00D7')),
-    h('p', {class:'sub'}, count ? who + ' entries in ' + span + ': ' + money(total) + ' across ' + count + (count === 1 ? ' entry.' : ' entries.') : 'No entries in this category in ' + span + '.',
+    h('p', {class:'sub'}, count ? whoTxt + ' entries in ' + span + ': ' + money(total) + ' across ' + count + (count === 1 ? ' entry.' : ' entries.') : 'No entries in this category in ' + span + '.',
       r.budget ? ' Budget ' + money(r.budget) + ' a month.' : ''));
   groups.forEach(function(g){
     const sub = g.items.reduce((a, i) => a + i.amount, 0);
-    const sec = h('section', {class:'entgrp'}, h('h3', null, h('span', null, longMonth(g.m)), h('span', null, money(sub))));
+    const over = r.budget > 0 && sub > r.budget;
+    const sec = h('section', {class:'entgrp'}, h('h3', null,
+      h('span', null, longMonth(g.m)),
+      h('span', {class:over ? 'overtxt' : null}, money(sub) + (over ? ' (over by ' + money(sub - r.budget) + ')' : ''))));
     g.items.forEach(function(i){
       const d = /^\d{4}-\d{2}-\d{2}$/.test(i.date) ? new Date(i.date + 'T00:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}) : '';
-      sec.append(h('div', {class:'entrow'}, h('span', {class:'d'}, d), h('span', {class:'n'}, i.note || 'No description'), h('span', {class:'a'}, money(i.amount))));
+      sec.append(h('div', {class:'entrow'},
+        h('span', {class:'d'}, d),
+        h('span', {class:'n'}, i.note || 'No description', p.combined && i.owner ? h('span', {class:'owner'}, i.owner) : null),
+        h('span', {class:'a'}, money(i.amount))));
     });
     entDlg.append(sec);
   });
@@ -430,22 +568,27 @@ if (window.ResizeObserver){
   }).observe($('#dash'));
 }
 document.addEventListener('visibilitychange', function(){
-  if (!document.hidden && me && who && !loading[who] && cache[who] && Date.now() - cache[who].at > 30000) fetchPerson(who);
+  if (!document.hidden && me && who && !loading[who] && cache[who] && Date.now() - cache[who].at > 30000){
+    if (who === ALL_ID) fetchAll(); else fetchPerson(who);
+  }
 });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function(){ if (cache[who]) paint(); });
+window.addEventListener('ledger:theme', function(){ if (cache[who]) paint(); });
 
 /* ---------- start ---------- */
 function onEnter(user){
-  me = user; who = user.id; focus = thisMonth(); cache = {}; loading = {}; failedFor = null;
-  people = [{user_id:user.id, name:Shell.nameOf(user)}];
+  me = user; myName = Shell.nameOf(user); who = user.id; focus = thisMonth(); cache = {}; loading = {}; failedFor = null;
+  people = [{user_id:user.id, name:myName}];
   $('#dash').textContent = '';
   renderTabs(); syncControls(); fetchPerson(who);
   Shell.members().then(function(list){
     if (me !== user || !list.some(m => m.user_id === user.id)) return;
     people = list.slice().sort((a, b) => a.user_id === user.id ? -1 : b.user_id === user.id ? 1 : a.name.localeCompare(b.name));
+    const self = people.find(m => m.user_id === user.id);
+    if (self) myName = self.name;
     renderTabs(); if (cache[who]) paint();
   });
 }
-function onLeave(){ me = null; who = null; people = []; cache = {}; loading = {}; hideTip(); $('#dash').textContent = ''; renderTabs(); }
+function onLeave(){ me = null; myName = ''; who = null; people = []; cache = {}; loading = {}; hideTip(); $('#dash').textContent = ''; renderTabs(); }
 Shell.start({page:'dashboard', onEnter:onEnter, onLeave:onLeave});
 })();

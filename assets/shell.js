@@ -66,12 +66,37 @@ menuBtn.addEventListener('click', function(){ navDlg.showModal(); menuBtn.setAtt
 navDlg.addEventListener('close', function(){ menuBtn.setAttribute('aria-expanded', 'false'); });
 navDlg.addEventListener('click', function(e){ if (e.target === navDlg) navDlg.close(); });
 
+/* ---------- theme ---------- */
+const THEME_KEY = 'ledger_theme';
+function getTheme(){
+  try { const v = localStorage.getItem(THEME_KEY); return v === 'light' || v === 'dark' ? v : 'system'; }
+  catch (e) { return 'system'; }
+}
+function applyTheme(v, notify){
+  if (v === 'light' || v === 'dark') document.documentElement.setAttribute('data-theme', v);
+  else document.documentElement.removeAttribute('data-theme');
+  try { if (v === 'system') localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, v); } catch (e) {}
+  if (notify) window.dispatchEvent(new CustomEvent('ledger:theme', {detail:v}));
+}
+applyTheme(getTheme(), false);
+
 function buildNav(){
   nav.textContent = '';
   const link = (id, label, href) => h('a', {href:href, 'aria-current':opts.page === id ? 'page' : null}, label);
   nav.append(link('home', 'Home', 'index.html'), link('dashboard', 'Dashboard', 'dashboard.html'));
   if (opts.onCategories) nav.append(h('button', {type:'button', onclick:function(){ navDlg.close(); opts.onCategories(); }}, 'Categories and budgets'));
   else nav.append(h('a', {href:'index.html?open=categories'}, 'Categories and budgets'));
+  if (opts.onAccount) nav.append(h('button', {type:'button', onclick:function(){ navDlg.close(); opts.onAccount(); }}, 'Account and data'));
+  else nav.append(h('a', {href:'index.html?open=account'}, 'Account and data'));
+
+  const curTheme = getTheme();
+  const seg = h('div', {class:'seg', role:'radiogroup', 'aria-label':'Appearance'});
+  [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].forEach(function(pair){
+    const inp = h('input', {type:'radio', name:'shellTheme', value:pair[0], checked:curTheme === pair[0]});
+    inp.addEventListener('change', function(){ if (inp.checked) applyTheme(pair[0], true); });
+    seg.append(h('label', null, inp, h('span', null, pair[1])));
+  });
+  nav.append(h('div', {class:'drawer-theme'}, h('span', {class:'lab'}, 'Appearance'), seg));
   nav.append(h('button', {type:'button', class:'last', onclick:askSignOut}, 'Sign out'));
 }
 
@@ -191,20 +216,23 @@ function members(){
   });
   return membersP;
 }
+let acctBaseName = '';
+function setAccountLabel(text){ acct.textContent = text != null ? text : acctBaseName; }
 function enter(u){
   user = u; membersP = null;
-  acct.textContent = nameOf(u) || u.email || '';
+  acctBaseName = nameOf(u) || u.email || '';
+  acct.textContent = acctBaseName;
   $('#uPass').value = '';
   showView('app');
   if (opts.onEnter) opts.onEnter(u);
   members().then(function(list){
     if (user !== u) return;
     const me = list.find(m => m.user_id === u.id);
-    if (me){ acct.textContent = me.name; if (opts.onName) opts.onName(me.name); }
+    if (me){ acctBaseName = me.name; acct.textContent = me.name; if (opts.onName) opts.onName(me.name); }
   });
 }
 function leave(){
-  user = null; membersP = null;
+  user = null; membersP = null; acctBaseName = '';
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   hideToast(); acct.textContent = '';
   if (opts.onLeave) opts.onLeave();
@@ -240,7 +268,7 @@ function starterSettings(){
 
 /* ---------- start ---------- */
 // opts: page ('home' | 'dashboard'), onEnter(user), onLeave(), onName(name),
-//       onCategories() when this page can open the categories editor itself, hasUnsaved().
+//       onCategories(), onAccount(), hasUnsaved().
 function start(o){
   opts = o || {};
   buildNav();
@@ -256,5 +284,5 @@ function start(o){
   });
 }
 
-window.Shell = {sb:sb, $:$, h:h, s:s, settle:settle, toast:toast, hideToast:hideToast, start:start, nameOf:nameOf, members:members, starterSettings:starterSettings, user:function(){ return user; }};
+window.Shell = {sb:sb, $:$, h:h, s:s, settle:settle, toast:toast, hideToast:hideToast, start:start, nameOf:nameOf, members:members, starterSettings:starterSettings, setAccountLabel:setAccountLabel, user:function(){ return user; }};
 })();
