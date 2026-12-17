@@ -6,8 +6,7 @@ const MAX_BODY_BYTES = 16384;
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
 const MODEL = 'claude-sonnet-5-5';
-const MAX_TOKENS = 450;
-const TEMPERATURE = 0.2;
+const MAX_TOKENS = 700;
 const UPSTREAM_TIMEOUT_MS = 25000;
 
 const CORS_HEADERS: Record<string, string> = {
@@ -391,7 +390,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       body: JSON.stringify({
         model: MODEL,
         max_tokens: MAX_TOKENS,
-        temperature: TEMPERATURE,
+        thinking: { type: 'between_tools' },
+        output_config: { effort: 'low' },
         system: SYSTEM_PROMPT,
         messages: [
           {
@@ -414,12 +414,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (!upstreamRes.ok) {
     const upstreamStatus = upstreamRes.status;
-    console.error(`budget-summary: upstream returned HTTP ${upstreamStatus}`);
+    let errType = '';
+    let errMsg = '';
+    try {
+      const errJson = await upstreamRes.json();
+      if (isPlainObject(errJson) && isPlainObject(errJson.error)) {
+        errType = typeof errJson.error.type === 'string' ? errJson.error.type : '';
+        errMsg = typeof errJson.error.message === 'string' ? errJson.error.message.slice(0, 240) : '';
+      }
+    } catch {
+      // ignore non-JSON upstream error bodies
+    }
+    console.error(`budget-summary: upstream returned HTTP ${upstreamStatus}`, errType, errMsg);
     const clientStatus = upstreamStatus === 429 ? 429 : 502;
-    const message =
-      upstreamStatus === 429
-        ? 'AI summary rate limit reached. Please try again shortly.'
-        : 'AI summary service returned an error.';
+    let message = 'AI summary service returned an error.';
+    if (upstreamStatus === 429) {
+      message = 'AI summary rate limit reached. Please try again shortly.';
+    } else if (/credit balance/i.test(errMsg)) {
+      message = 'Anthropic API credit balance is too low. Add credits in console.anthropic.com and try again.';
+    } else if (upstreamStatus === 401 || /authentication_error/i.test(errType)) {
+      message = 'Anthropic API key in Claude_Budget_Ledger was rejected. Check the secret in Supabase.';
+    }
     return jsonResponse({ error: message }, clientStatus);
   }
 
